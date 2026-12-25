@@ -1,7 +1,7 @@
 // =====================================================================
-//   LALE & LİLYUM — koddan örülmüş, hiç solmayan bir buket
+//   LALE & LİLYUM — Bora'dan Petek'e, hiç solmayan bir buket
 //   Her taç yaprak binlerce harften oluşur; harfler gizli bir mesajı
-//   tekrar tekrar yazar. WebGL ile gerçek zamanlı çizilir.
+//   tekrar tekrar yazar. WebGL + Web Audio ile gerçek zamanlı çalışır.
 // =====================================================================
 (function buket() {
   "use strict";
@@ -13,14 +13,15 @@
   const A = Object.assign({}, window.AYARLAR || {});
   const ayar = (k, d) => (Q.get(k) || A[k] || d);
 
-  const ETIKET  = ayar("etiket", "senin için");
+  const GIRIS   = ayar("giris", "Bora'dan Petek'e");
+  const ETIKET  = ayar("etiket", "Petek için");
   const ACILIS  = ayar("acilis", "Gerçek çiçekler solar. Bunlar solmaz.");
   const KAPANIS = ayar("kapanis", "Seni seviyorum.");
   const MESAJ   = ayar("mesaj", "seni seviyorum").toLocaleLowerCase("tr");
   const IMZA    = ayar("imza", "@bora");
   const TEMA    = ayar("tema", "pembe").toLocaleLowerCase("tr");
-  const GIRIS   = ayar("giris", "senin için küçük bir şey hazırladım");
   const MUZIK   = ayar("muzik", "muzik.mp3");
+  let   sesAcik = Q.has("ses") ? Q.get("ses") !== "0" : (A.ses !== false);
 
   // ---------------------------------------------------------------
   //  Renk temaları  ("pembe" varsayılan, "kirmizi", "beyaz")
@@ -102,7 +103,7 @@
   let cr = 0, cg = 0, cb = 0;
   const setc = c => { cr = c[0]; cg = c[1]; cb = c[2]; };
   const mixc = (c, t) => { cr += (c[0] - cr) * t; cg += (c[1] - cg) * t; cb += (c[2] - cb) * t; };
-  function petalGrad(u) {                 // gölge → çekirdek → orta → dış → uç
+  function petalGrad(u) {
     if (u < 0.22)      { setc(TH.golge);    mixc(TH.cekirdek, u / 0.22); }
     else if (u < 0.58) { setc(TH.cekirdek); mixc(TH.orta, (u - 0.22) / 0.36); }
     else if (u < 0.86) { setc(TH.orta);     mixc(TH.dis, (u - 0.58) / 0.28); }
@@ -110,13 +111,222 @@
   }
 
   // ---------------------------------------------------------------
+  //  Ses motoru (Web Audio API — sıfır harici dosya)
+  //  Yumuşak arp / celesta tınıları, ipeksi geçiş esintileri,
+  //  fısıltı gibi daktilo ve dokunma parıltıları
+  // ---------------------------------------------------------------
+  const Ses = (() => {
+    let ctx = null, ana = null, yankiGiris = null, padGain = null, basladi = false;
+    // Romantik Fmaj9 / Dmin9 pentatonik skalası (Hz)
+    const SKALA = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 523.25, 587.33, 659.25, 698.46, 783.99, 880.00, 1046.50];
+    let notaSayac = 0;
+
+    function hazirla() {
+      if (ctx) {
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        return true;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      ctx = new AC();
+      ana = ctx.createGain();
+      ana.gain.value = sesAcik ? 0.85 : 0.0001;
+      ana.connect(ctx.destination);
+
+      // Yumuşak salon yankısı (çift gecikmeli geri besleme)
+      yankiGiris = ctx.createGain();
+      yankiGiris.gain.value = 0.34;
+      const d1 = ctx.createDelay(1.0); d1.delayTime.value = 0.29;
+      const d2 = ctx.createDelay(1.0); d2.delayTime.value = 0.43;
+      const fb1 = ctx.createGain(); fb1.gain.value = 0.36;
+      const fb2 = ctx.createGain(); fb2.gain.value = 0.30;
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 2400;
+      yankiGiris.connect(d1); d1.connect(lp); lp.connect(ana);
+      lp.connect(fb1); fb1.connect(d2); d2.connect(ana);
+      d2.connect(fb2); fb2.connect(d1);
+      return true;
+    }
+
+    function sesDurumu(acik) {
+      sesAcik = acik;
+      if (ana && ctx) {
+        const now = ctx.currentTime;
+        ana.gain.cancelScheduledValues(now);
+        ana.gain.setTargetAtTime(acik ? 0.85 : 0.0001, now, 0.06);
+      }
+    }
+
+    // Yumuşak arp / celesta notası
+    function nota(freq, gecikme, sure, ses, parlak) {
+      if (!hazirla()) return;
+      const t0 = ctx.currentTime + (gecikme || 0);
+      const v = ses || 0.12;
+      const d = sure || 1.6;
+
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = "sine";
+      osc2.type = "triangle";
+      osc1.frequency.setValueAtTime(freq, t0);
+      osc2.frequency.setValueAtTime(freq * 2, t0);
+
+      const g1 = ctx.createGain();
+      const g2 = ctx.createGain();
+      g1.gain.setValueAtTime(0.0001, t0);
+      g1.gain.linearRampToValueAtTime(v, t0 + 0.018);
+      g1.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+
+      g2.gain.setValueAtTime(0.0001, t0);
+      g2.gain.linearRampToValueAtTime(v * (parlak || 0.18), t0 + 0.012);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t0 + d * 0.45);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(Math.min(5200, freq * 5), t0);
+      lp.frequency.exponentialRampToValueAtTime(Math.max(600, freq * 1.4), t0 + d);
+
+      osc1.connect(g1); g1.connect(lp);
+      osc2.connect(g2); g2.connect(lp);
+      lp.connect(ana);
+      lp.connect(yankiGiris);
+
+      osc1.start(t0); osc2.start(t0);
+      osc1.stop(t0 + d + 0.05); osc2.stop(t0 + d + 0.05);
+    }
+
+    // Kadife geçiş esintisi (filtrelenmiş yumuşak hava)
+    function esinti(sure, ses) {
+      if (!hazirla()) return;
+      const t0 = ctx.currentTime;
+      const d = sure || 2.2;
+      const len = Math.floor(ctx.sampleRate * d);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let son = 0;
+      for (let i = 0; i < len; i++) {
+        son = (son + (Math.random() * 2 - 1) * 0.08) * 0.96;
+        data[i] = son * 3.5;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.Q.value = 1.8;
+      bp.frequency.setValueAtTime(340, t0);
+      bp.frequency.exponentialRampToValueAtTime(1450, t0 + d * 0.48);
+      bp.frequency.exponentialRampToValueAtTime(520, t0 + d);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(ses || 0.075, t0 + d * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+
+      src.connect(bp); bp.connect(g); g.connect(ana); g.connect(yankiGiris);
+      src.start(t0);
+    }
+
+    // Altta usulca nefes alan sıcak ambient pad (Fmaj7)
+    function padBaslat() {
+      if (basladi || !hazirla()) return;
+      basladi = true;
+      const t0 = ctx.currentTime;
+      padGain = ctx.createGain();
+      padGain.gain.setValueAtTime(0.0001, t0);
+      padGain.gain.linearRampToValueAtTime(0.042, t0 + 3.2);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 620;
+      padGain.connect(lp); lp.connect(ana);
+
+      // Yavaş nefes LFO
+      const lfo = ctx.createOscillator();
+      const lfoG = ctx.createGain();
+      lfo.frequency.value = 0.14;
+      lfoG.gain.value = 160;
+      lfo.connect(lfoG); lfoG.connect(lp.frequency);
+      lfo.start(t0);
+
+      [174.61, 220.00, 261.63, 329.63].forEach((f, idx) => {
+        const o = ctx.createOscillator();
+        o.type = idx === 0 ? "sine" : "triangle";
+        o.frequency.value = f;
+        o.detune.value = (idx - 1.5) * 4;
+        const g = ctx.createGain();
+        g.gain.value = idx === 0 ? 0.42 : 0.22;
+        o.connect(g); g.connect(padGain);
+        o.start(t0);
+      });
+    }
+
+    return {
+      sesDurumu,
+      // [ dokun ] tıklandığında sıcak kristal açılış akoru
+      acilisDokunus() {
+        if (!hazirla()) return;
+        padBaslat();
+        [349.23, 440.00, 523.25, 659.25, 783.99].forEach((f, i) => nota(f, i * 0.085, 2.2, 0.10, 0.22));
+      },
+      // İlk lilyum açılırken narin yükselen parıltı
+      ilkCicek() {
+        [523.25, 659.25, 880.00].forEach((f, i) => nota(f, i * 0.16, 1.8, 0.065, 0.20));
+      },
+      // Kamera geri çekilip ambalaj toplanırken
+      gecisEsinti() {
+        esinti(2.4, 0.065);
+        [392.00, 523.25, 659.25].forEach((f, i) => nota(f, 0.25 + i * 0.18, 1.7, 0.055, 0.18));
+      },
+      // Kurdele bağlanırken iki parlak tını
+      kurdele() {
+        nota(659.25, 0, 1.4, 0.07, 0.24);
+        nota(880.00, 0.14, 1.6, 0.075, 0.24);
+      },
+      // "Petek için" etiketi belirirken
+      etiket() {
+        nota(783.99, 0, 1.3, 0.065, 0.26);
+        nota(1046.50, 0.13, 1.8, 0.075, 0.26);
+      },
+      // Her bir lale ve lilyum açılırken melodik arp notası
+      cicekAcilis(idx) {
+        const melodi = [349.23, 440.00, 523.25, 587.33, 659.25, 698.46, 783.99, 880.00, 1046.50];
+        const f = melodi[(idx - 1) % melodi.length];
+        nota(f, 0, 1.8, 0.075, 0.22);
+      },
+      // Final: "Seni seviyorum.♥" tamamlanırken sıcak çözüm akoru
+      finalAkor() {
+        esinti(1.8, 0.045);
+        [261.63, 349.23, 440.00, 523.25, 659.25, 783.99, 1046.50].forEach((f, i) =>
+          nota(f, i * 0.10, 3.0, 0.085, 0.22)
+        );
+      },
+      // Fısıltı gibi daktilo / kalimba dokunuşu
+      daktilo() {
+        const f = SKALA[(notaSayac++ * 2) % 6 + 5];
+        nota(f * 1.5, 0, 0.18, 0.022, 0.12);
+      },
+      // Ekrana dokununca kristal arp parıltısı
+      dokunusParilti() {
+        const i = (notaSayac++ * 3 + 2) % (SKALA.length - 2);
+        nota(SKALA[i], 0, 1.5, 0.085, 0.25);
+        nota(SKALA[i + 2], 0.09, 1.7, 0.06, 0.25);
+      },
+      // Buketi çevirirken hafif rüzgâr çanı
+      dondurmeTini() {
+        const i = 6 + (notaSayac++ % 6);
+        nota(SKALA[i], 0, 0.9, 0.032, 0.22);
+      },
+    };
+  })();
+
+  // ---------------------------------------------------------------
   //  Harf atlası — her nokta bir harf olarak çizilir
   // ---------------------------------------------------------------
   const MONO = '"SF Mono", ui-monospace, Menlo, Consolas, "Roboto Mono", "Courier New", monospace';
-  const MSGN = Array.from(MESAJ).filter(c => c.trim());   // boşluksuz: yaprak kenarlarında nokta çıkmasın
+  const MSGN = Array.from(MESAJ).filter(c => c.trim());
   if (!MSGN.length) MSGN.push("s", "e", "v", "g", "i");
   const KARAKTERLER = Array.from(new Set(Array.from(
-    "abcdefghijklmnopqrstuvwxyzçğıöşü0123456789" + MESAJ + ETIKET.toLocaleLowerCase("tr") + ETIKET
+    "abcdefghijklmnopqrstuvwxyzçğıöşüABCDEFGHIJKLMNOPQRSTUVWXYZÇĞIÖŞÜ0123456789" + MESAJ + ETIKET
   ).filter(c => c.trim()))).slice(0, 255);
   const GI = { " ": 0 };                                   // 0 = yuvarlak nokta
   KARAKTERLER.forEach((c, i) => (GI[c] = i + 1));
@@ -129,7 +339,7 @@
     x.fillStyle = "#fff";
     x.textAlign = "center";
     x.textBaseline = "middle";
-    x.font = `800 54px ${MONO}`;
+    x.font = `800 52px ${MONO}`;
     KARAKTERLER.forEach((ch, i) => {
       const k = i + 1;
       x.fillText(ch, (k % ATLAS_KOL) * HUCRE + HUCRE / 2, Math.floor(k / ATLAS_KOL) * HUCRE + HUCRE / 2 + 2);
@@ -144,8 +354,7 @@
   const G = new Float32Array(MAXP * STR);
   let gN = 0, sid = 0;
 
-  // Toplanma / dağılma durumu (her bileşen kendi değerini ayarlar)
-  let A_in = 1, A_out = 0, A_spread = 1.2, A_cx = 0, A_cy = 0, A_cz = 0, A_fade = 1;
+  let A_in = 1, A_spread = 1.2, A_cx = 0, A_cy = 0, A_cz = 0, A_fade = 1;
 
   function P(x, y, z, r, g, b, size, glyph, seed, rot) {
     let k = A_fade;
@@ -161,18 +370,6 @@
       z += ((hh(seed * 19 + 5) - 0.5) * 2.2 + (z - A_cz) * 0.8) * m;
       k *= (0.35 + 0.65 * e) * (1 + 0.55 * Math.sin(p * PI));
       size *= 0.5 + 0.5 * e;
-    }
-    if (A_out > 0) {                                  // ...ve sonunda yukarı savrulur
-      const d = hh(seed * 5 + 9) * 0.5;
-      const p = (A_out - d) / 0.5;
-      if (p > 0) {
-        if (p >= 1) return;
-        const e = p * p;
-        x += (hh(seed * 3 + 1) - 0.5) * 2.4 * e;
-        y += (0.7 + hh(seed * 11 + 4) * 1.6) * e;
-        z += (hh(seed * 23 + 7) - 0.5) * 2.4 * e;
-        k *= (1 - p) * (1 + 1.2 * Math.sin(p * PI));
-      }
     }
     if (gN >= MAXP) return;
     const o = gN * STR;
@@ -205,7 +402,7 @@
     ty = Foy + (Fay * x + Ffy * y + Fby * z) * Fs;
     tz = Foz + (Faz * x + Ffz * y + Fbz * z) * Fs;
   }
-  const LX = 0.28, LY = 0.72, LZ = 0.63;             // önden-üstten yumuşak ışık
+  const LX = 0.28, LY = 0.72, LZ = 0.63;
   function lit(nx, ny, nz) {
     const wx = Fax * nx + Ffx * ny + Fbx * nz, wy = Fay * nx + Ffy * ny + Fby * nz, wz = Faz * nx + Ffz * ny + Fbz * nz;
     const l = Math.hypot(wx, wy, wz) || 1;
@@ -214,10 +411,8 @@
 
   // ---------------------------------------------------------------
   //  LALE  — ikonik zarif kadeh formu (3 dış + 3 iç katmanlı yaprak)
-  //  Goncadan kadife kadehe açılır; asla tabak gibi düzleşmez.
   // ---------------------------------------------------------------
   function tulProfil(u, bloom, dis) {
-    // Klasik lale gövdesi: tabanda yuvarlak dolgun karın, üstte zarifçe toparlanan veya hafifçe açılan ağız
     const belly = Math.sin(PI * Math.pow(u, 0.72));
     const budR  = 0.055 + 0.215 * Math.pow(belly, 0.85) * (1 - 0.16 * u * u);
     const openR = 0.060 + 0.255 * Math.pow(Math.sin(PI * u * 0.78), 0.78) + (dis ? 0.105 : 0.055) * Math.pow(u, 2.3);
@@ -232,7 +427,6 @@
       const dis = (k & 1) === 0, phi0 = k * PI / 3;
       for (let j = 0; j < NU; j++) {
         const u = j / (NU - 1), u2 = Math.min(1, u + 0.02);
-        // Kaşık biçimli geniş yaprak: ortada geniş, uçta yumuşak sivri kubbe
         const prof = u < 0.62 ? (0.38 + 0.62 * Math.pow(Math.sin(PI * (0.12 + 0.88 * u / 0.62) * 0.5), 0.65))
                               : Math.pow(Math.max(0, Math.cos((u - 0.62) / 0.38 * PI / 2)), 0.58);
         const half = (dis ? 0.74 : 0.68) * prof + 1e-4;
@@ -245,14 +439,12 @@
         for (let c = 0; c < nc; c++) {
           const v = nc === 1 ? 0 : -1 + 2 * c / (nc - 1), av = Math.abs(v);
           const ang = phi0 + v * half, ca = Math.cos(ang), sa = Math.sin(ang);
-          // Yaprak enine hafifçe dışbükey kavis (gerçek kaşık hacmi)
           const cup = 1 + 0.13 * (1 - v * v) * Math.sin(PI * u);
           const rr = r * cup;
           const yy = y - (dis ? 0 : 0.01) - 0.022 * v * v * u;
           T(rr * ca, yy, rr * sa);
           const L = lit(dydu * ca, -drdu, dydu * sa);
           cr = br; cg = bgc; cb = bb;
-          // Lale merkezinde zengin sıcak pembe-magenta alev damarı
           mixc(TH.cekirdek, 0.45 * (1 - av * av) * Math.sin(PI * u));
           if (u < 0.18) mixc(TH.golge, (1 - u / 0.18) * 0.55);
           const kenar = c === 0 || c === nc - 1 || j >= NU - 2;
@@ -263,7 +455,6 @@
         }
       }
     }
-    // İç çekirdek (kadehin dibindeki derin kadife parıltı + dişicik & 6 erkek organ)
     const vis = clamp01((bloom - 0.12) / 0.45);
     if (vis > 0) {
       for (let j = 0; j < 14; j++) for (let a = 0; a < 5; a++) {
@@ -292,8 +483,7 @@
   }
 
   // ---------------------------------------------------------------
-  //  LİLYUM (Stargazer) — 6 geniş, geriye kıvrılan yıldız yaprak,
-  //  parlak beyaz-pembe dalgalı kenar, koyu benekler, zarif başçıklar
+  //  LİLYUM (Stargazer) — 6 geniş, geriye kıvrılan yıldız yaprak
   // ---------------------------------------------------------------
   function lilyum(bloom, s, dens, gOff) {
     const L = 0.60, NU = Math.round(36 * dens), dl = L / (NU - 1), sp = L / NU, gs = 0.041 / dens;
@@ -318,7 +508,6 @@
           const Rr = rad + nr * curl, Aa = ax + na * curl, Tn = v * hw;
           T(erx * Rr + etx * Tn, Aa, erz * Rr + etz * Tn);
           const Lm = lit(erx * nr - etx * v * 0.55, na, erz * nr - etz * v * 0.55);
-          // Stargazer renk deseni: canlı sıcak pembe-magenta orta damar → yumuşak pembe → parlak beyaz-blush kenar
           setc(TH.cekirdek);
           mixc(TH.orta, sst(0.12, 0.62, av));
           mixc(TH.uc, sst(0.58, 0.98, av) * 0.95);
@@ -327,7 +516,7 @@
           let size = gs, glyph;
           const kenar = c === 0 || c === nc - 1 || j === NU - 1;
           if (!kenar && u > 0.14 && u < 0.58 && av < 0.58 && hh(sid * 31 + 7) < 0.085) {
-            setc(TH.benek); glyph = 0; size *= 0.55;                     // ince Stargazer benekleri
+            setc(TH.benek); glyph = 0; size *= 0.55;
           } else {
             glyph = GI[MSGN[(c + j * 3 + k * 7 + gOff) % MSGN.length]];
             if (kenar) size *= 1.08;
@@ -337,7 +526,6 @@
         }
       }
     }
-    // Erkek organlar (zarif kavisli filament + pas rengi başçık) ve dişicik
     const vis = clamp01((bloom - 0.14) / 0.5);
     if (vis > 0) {
       for (let k = 0; k < 6; k++) {
@@ -371,11 +559,10 @@
   }
 
   // ---------------------------------------------------------------
-  //  Buket yerleşimi — dolgun, yuvarlak florist buketi
-  //  t: "L" lilyum, "T" lale; ilk çiçek kahramandır (yakın planda açılan)
+  //  Buket yerleşimi — dolgun lale & lilyum buketi
   // ---------------------------------------------------------------
   const CICEKLER = [
-    { p: [ 0.00, 1.44,  0.68], s: 1.30, t: "L" },  // merkez kahraman
+    { p: [ 0.00, 1.44,  0.68], s: 1.30, t: "L" },  // merkez kahraman lilyum
     { p: [-0.72, 1.34,  0.34], s: 1.24, t: "T" },  // sol orta lale
     { p: [ 0.74, 1.30,  0.34], s: 1.24, t: "T" },  // sağ orta lale
     { p: [-0.46, 1.88, -0.02], s: 1.18, t: "L" },  // üst sol lilyum
@@ -395,7 +582,6 @@
     return [dx, dy, dz];
   }
 
-  // Sap: çiçekten kurdele boğumuna, oradan aşağı
   function sap(px, py, pz) {
     const nx = px * 0.08, ny = -0.5, nz = pz * 0.08;
     const cx = px * 0.30, cy = 0.30, cz = pz * 0.30;
@@ -415,7 +601,7 @@
   }
 
   // ---------------------------------------------------------------
-  //  Ambalaj kâğıdı — pilili zarif koni, arkada yelpaze gibi açılır
+  //  Ambalaj kâğıdı, kurdele, "Petek için" hediye etiketi
   // ---------------------------------------------------------------
   function ambalaj(t) {
     const yN = -0.52;
@@ -435,7 +621,7 @@
           let shd = 0.55 + 0.45 * Math.cos(fold + 1.1);
           shd *= 0.55 + 0.45 * clamp01(st * 0.7 + 0.5);
           const hs = hh(sd * 7 + 5);
-          const tw = Math.pow(0.5 + 0.5 * Math.sin(t * 2.2 + hs * 60), 16);   // ışıltı
+          const tw = Math.pow(0.5 + 0.5 * Math.sin(t * 2.2 + hs * 60), 16);
           setc(AMBALAJ_LO); mixc(AMBALAJ_HI, shd);
           if (Ly) mixc(TH.uc, 0.3);
           if (q > 0.96) mixc(BEYAZ, 0.55);
@@ -444,7 +630,6 @@
         }
       }
     }
-    // kurdelenin altı: sıkılmış saplar ve pilili etek
     const yB = -1.72;
     for (let i = 0; i < 118; i++) {
       const th = i / 118 * TAU, ct = Math.cos(th), st = Math.sin(th);
@@ -464,9 +649,6 @@
     }
   }
 
-  // ---------------------------------------------------------------
-  //  Kurdele: bant, iki dolgun ilmek, düğüm ve iki sarkan uç
-  // ---------------------------------------------------------------
   const KY = -0.52, KZ = 0.27;
   function kurdeleRenk(sh, kenar, sd, t) {
     setc(KURDELE_LO); mixc(KURDELE_HI, sh);
@@ -483,14 +665,14 @@
     }
   }
   function kurdele(t) {
-    for (let i = 0; i < 104; i++) {                    // bant
+    for (let i = 0; i < 104; i++) {
       const th = i / 104 * TAU;
       for (let j = 0; j < 6; j++) {
         kurdeleRenk(0.45 + 0.5 * clamp01(Math.sin(th) * 0.8 + 0.4), j === 0 || j === 5, sid, t);
         pt(0.236 * Math.cos(th), KY - 0.055 + j * 0.022, 0.236 * Math.sin(th), cr, cg, cb, 0.016, 0, 0);
       }
     }
-    for (let sg = -1; sg <= 1; sg += 2) {              // ilmekler
+    for (let sg = -1; sg <= 1; sg += 2) {
       const curve = s => {
         const sn = Math.sin(PI * s);
         return [sg * (0.03 + 0.44 * Math.pow(sn, 0.88)), KY + 0.14 * Math.sin(TAU * s) * (0.4 + 0.6 * sn) + 0.14 * sn, KZ - 0.1 * sn + 0.02];
@@ -503,7 +685,7 @@
         seritCiz(a[0], a[1], a[2], -dy, dx, hw, 0.5 + 0.5 * Math.cos(s * 9 + sg), t, 7);
       }
     }
-    for (let sg = -1; sg <= 1; sg += 2) {              // sarkan uçlar
+    for (let sg = -1; sg <= 1; sg += 2) {
       const curve = s => [sg * (0.04 + 0.31 * s) + 0.035 * Math.sin(s * 6) * sg, KY - 0.05 - 0.90 * s, KZ + 0.02 - 0.05 * s];
       for (let i = 0; i <= 76; i++) {
         const s = i / 76, a = curve(s), b = curve(Math.min(1, s + 0.01)), a0 = curve(Math.max(0, s - 0.01));
@@ -511,35 +693,30 @@
         const hw = 0.050 * (1 + 0.25 * s) * (0.4 + 0.6 * Math.abs(Math.cos(s * 3.2 + sg)));
         for (let w = 0; w < 7; w++) {
           const v = -1 + 2 * w / 6;
-          if (s > 1 - 0.07 * (1 - Math.abs(v))) { sid++; continue; }   // V kesim
+          if (s > 1 - 0.07 * (1 - Math.abs(v))) { sid++; continue; }
           kurdeleRenk(0.5 + 0.5 * Math.cos(s * 6 + sg), w === 0 || w === 6, sid, t);
           pt(a[0] - dy * v * hw, a[1] + dx * v * hw, a[2], cr, cg, cb, 0.016, 0, 0);
         }
       }
     }
-    for (let i = 0; i < 96; i++) {                     // düğüm
+    for (let i = 0; i < 96; i++) {
       const yy = 1 - 2 * (i + 0.5) / 96, rr = Math.sqrt(1 - yy * yy), an = i * 2.39996;
       kurdeleRenk(0.5 + 0.5 * yy, false, sid, t);
       pt(0.058 * Math.cos(an) * rr, KY + 0.05 * yy, KZ + 0.03 + 0.03 * Math.abs(Math.sin(an) * rr), cr, cg, cb, 0.017, 0, 0);
     }
   }
 
-  // ---------------------------------------------------------------
-  //  Hediye etiketi — temiz yuvarlatılmış çerçeve + "senin için"
-  // ---------------------------------------------------------------
   function etiket() {
-    const cx = 0.64, cy = -1.04, cz = KZ + 0.14, ang = -0.42, W = 0.64, H = 0.23;
+    const cx = 0.64, cy = -1.04, cz = KZ + 0.14, ang = -0.42, W = 0.66, H = 0.23;
     const ux = Math.cos(ang), uy = Math.sin(ang), vx = -Math.sin(ang), vy = Math.cos(ang);
     const at = (a, b, dz) => [cx + ux * a + vx * b, cy + uy * a + vy * b, cz + (dz || 0)];
 
-    // Koyu opak kart dolgusu (arkadaki ambalaj çizgilerini temizce kapatır)
     for (let a = -W / 2 + 0.012; a <= W / 2 - 0.012; a += 0.016)
       for (let b = -H / 2 + 0.012; b <= H / 2 - 0.012; b += 0.016) {
         const p = at(a, b, -0.008);
         pt(p[0], p[1], p[2], 0.015, 0.006, 0.014, 0.028, 0, 0);
       }
 
-    // Kesintisiz yuvarlatılmış dikdörtgen kenar (4 düz kenar + 4 köşe yayı)
     const rc = 0.028, hw = W / 2 - rc, hh2 = H / 2 - rc;
     const kenarNokta = (a, b) => {
       const p = at(a, b, 0);
@@ -554,14 +731,12 @@
         kenarNokta(kx + rc * Math.cos(an), ky + rc * Math.sin(an));
       }
 
-    // Etiket deliği
     const hx = -W / 2 + 0.06;
     for (let i = 0; i < 20; i++) {
       const s = i / 20 * TAU, p = at(hx + 0.021 * Math.cos(s), 0.021 * Math.sin(s), 0.002);
       pt(p[0], p[1], p[2], 0.92, 0.92, 0.94, 0.012, 0, 0);
     }
 
-    // Net, okunaklı etiket yazısı
     const chs = Array.from(ETIKET);
     const adv = Math.min(0.044, (W - 0.16) / Math.max(1, chs.length));
     const start = 0.038 - adv * (chs.length - 1) / 2;
@@ -572,7 +747,6 @@
       else sid++;
     });
 
-    // Düğümden deliğe uzanan ince ip
     const h = at(hx, 0, 0.002);
     for (let i = 0; i <= 34; i++) {
       const s = i / 34;
@@ -582,11 +756,9 @@
   }
 
   // ---------------------------------------------------------------
-  //  Yeşillik: buketin yaka kısmında zengin zümrüt yapraklar ve
-  //  lale yaprakları + zarif gypsophila (cipso) parıltıları
+  //  Yeşillik, gypsophila, ortam tozu ve dokunma kıvılcımları
   // ---------------------------------------------------------------
   const YAKA_YAPRAK = [
-    // [açı, uzunluk, genişlik, yTaban, eğim]
     [ 2.95, 1.05, 0.15, 0.42, 0.46],
     [ 2.45, 1.15, 0.14, 0.48, 0.38],
     [ 1.95, 1.18, 0.14, 0.55, 0.30],
@@ -602,7 +774,6 @@
   ];
 
   function yesillik() {
-    // 1) Buketi saran dolgun zümrüt yaprak yakası
     for (let li = 0; li < YAKA_YAPRAK.length; li++) {
       const [a, Lf, Wf, y0, bend] = YAKA_YAPRAK[li];
       const ca = Math.cos(a), sa = Math.sin(a);
@@ -624,7 +795,6 @@
         }
       }
     }
-    // 2) Çiçek aralarında zümrüt okaliptüs kümeleri (çerçeve içinde kalır)
     const OKAL = [
       [-1.08, 1.05, 0.20, 0.11], [ 1.10, 1.02, 0.20, 0.11],
       [-0.95, 1.52, -0.06, 0.10], [ 0.96, 1.48, -0.06, 0.10],
@@ -660,11 +830,44 @@
   }
 
   function toz(t) {
-    for (let i = 0; i < 240; i++) {
-      const x = (hh(i * 3 + 1) - 0.5) * 6, z = (hh(i * 3 + 2) - 0.5) * 5;
-      const y = ((hh(i * 3 + 3) * 6 + t * 0.05) % 6) - 2.4;
-      const k = 0.25 + 0.25 * Math.sin(t + i);
-      pt(x + 0.1 * Math.sin(t * 0.3 + i), y, z, TH.orta[0] * k, TH.orta[1] * k, TH.orta[2] * k, 0.012, 0, 0);
+    for (let i = 0; i < 260; i++) {
+      const x = (hh(i * 3 + 1) - 0.5) * 6.5, z = (hh(i * 3 + 2) - 0.5) * 5.2;
+      const y = ((hh(i * 3 + 3) * 6.5 + t * 0.05) % 6.5) - 2.6;
+      const k = 0.28 + 0.26 * Math.sin(t + i);
+      pt(x + 0.1 * Math.sin(t * 0.3 + i), y, z, TH.orta[0] * k, TH.orta[1] * k, TH.orta[2] * k, 0.013, 0, 0);
+    }
+  }
+
+  // Dokununca buketten saçılan yumuşak parıltılar
+  const KIVILCIM = [];
+  let dokunusNabiz = 0;
+  function kivilcimSac(saat) {
+    dokunusNabiz = 1;
+    for (let i = 0; i < 36; i++) {
+      const a = Math.random() * TAU, u = Math.random() * 2 - 1, r = Math.sqrt(1 - u * u);
+      const sp = 0.45 + Math.random() * 0.9;
+      KIVILCIM.push({
+        t0: saat,
+        x: (Math.random() - 0.5) * 0.8,
+        y: 1.15 + (Math.random() - 0.5) * 0.9,
+        z: 0.35 + (Math.random() - 0.5) * 0.5,
+        vx: Math.cos(a) * r * sp,
+        vy: Math.abs(u) * sp * 0.8 + 0.25,
+        vz: Math.sin(a) * r * sp,
+        s: 0.018 + Math.random() * 0.022,
+      });
+    }
+    if (KIVILCIM.length > 180) KIVILCIM.splice(0, KIVILCIM.length - 180);
+  }
+  function kivilcimCiz(saat) {
+    for (let i = KIVILCIM.length - 1; i >= 0; i--) {
+      const k = KIVILCIM[i], dt = saat - k.t0;
+      if (dt > 1.8) { KIVILCIM.splice(i, 1); continue; }
+      const p = dt / 1.8, fade = Math.sin(p * PI);
+      const x = k.x + k.vx * dt * (1 - 0.3 * p);
+      const y = k.y + k.vy * dt - 0.12 * dt * dt;
+      const z = k.z + k.vz * dt * (1 - 0.3 * p);
+      pt(x, y, z, TH.uc[0] * fade * 1.4, TH.uc[1] * fade * 1.4, TH.uc[2] * fade * 1.4, k.s * (0.6 + 0.6 * fade), 0, 0);
     }
   }
 
@@ -675,14 +878,14 @@
   let pN = 0;
   function yapraklar(t, adet, fade) {
     pN = 0;
-    for (let i = 0; i < 52; i++) {
+    for (let i = 0; i < 56; i++) {
       const o = clamp01(adet - i) * fade;
       if (o <= 0) break;
       const h1 = hh(i * 7 + 1), h2 = hh(i * 7 + 2), h3 = hh(i * 7 + 3), h4 = hh(i * 7 + 4);
-      const sp = 0.22 + 0.24 * h3;
-      const y = 3.4 - ((t * sp + h4 * 7) % 6.4);
-      const x = (h1 - 0.5) * 5.2 + 0.35 * Math.sin(t * 0.7 + h2 * 20);
-      const z = (h2 - 0.5) * 4.5 + 0.4 + 0.25 * Math.cos(t * 0.6 + h1 * 15);
+      const sp = 0.20 + 0.24 * h3;
+      const y = 3.6 - ((t * sp + h4 * 7.2) % 7.2);
+      const x = (h1 - 0.5) * 5.6 + 0.35 * Math.sin(t * 0.7 + h2 * 20);
+      const z = (h2 - 0.5) * 4.6 + 0.4 + 0.25 * Math.cos(t * 0.6 + h1 * 15);
       setc(TH.yaprakA); mixc(TH.yaprakB, h3);
       const fl = 0.75 + 0.25 * Math.sin(t * 2 + h1 * 30);
       const q = pN * STR;
@@ -694,38 +897,47 @@
   }
 
   // ---------------------------------------------------------------
-  //  Zaman çizelgesi (bir döngü = 26 sn)
+  //  Zaman çizelgesi — TEK SEFERLİK, başa dönmez, sonda kalır!
   // ---------------------------------------------------------------
-  const DONGU = 26;
-  let heroLilyum = true;
-  const DAGIL = 22.6;                                 // dağılma başlangıcı
+  const tetiklendi = new Set();
+  function birKez(anahtar, fn) {
+    if (tetiklendi.has(anahtar)) return;
+    tetiklendi.add(anahtar);
+    fn();
+  }
 
-  function sahneyiKur(t, dongu) {
+  function sesOlaylari(t) {
+    if (t >= 0.7) birKez("ilk", () => Ses.ilkCicek());
+    if (t >= 4.5) birKez("esinti", () => Ses.gecisEsinti());
+    if (t >= 6.9) birKez("kurdele", () => Ses.kurdele());
+    if (t >= 7.9) birKez("etiket", () => Ses.etiket());
+    for (let i = 1; i < CICEKLER.length; i++) {
+      if (t >= 8.2 + (i - 1) * 0.5) birKez("cicek" + i, () => Ses.cicekAcilis(i));
+    }
+    if (t >= 15.8) birKez("final", () => Ses.finalAkor());
+  }
+
+  function sahneyiKur(t) {
     gN = 0;
     A_fade = 1;
-    heroLilyum = dongu % 2 === 0;                    // her döngüde kahraman değişir: lilyum ↔ lale
 
-    // ---- çiçekler ----
+    // ---- çiçekler (başa dönme yok — açılınca sonsuza dek açık kalır) ----
     CICEKLER.forEach((f, i) => {
-      let tip = f.t;
-      if (i === 0) tip = heroLilyum ? "L" : "T";
-      else if (!heroLilyum && !f.gonca) tip = f.t === "L" ? "T" : "L";
-      let ain, bloom, sc, aout;
+      const tip = f.t;
+      let ain, bloom, sc;
       if (i === 0) {
         ain = clamp01(t / 1.4);
         bloom = 0.04 + 0.96 * eio(sst(0.3, 4.0, t));
-        sc = f.s * (tip === "T" ? 1.15 : 1.0);
-        aout = clamp01((t - (DAGIL + 1.0)) / 2.2);
+        sc = f.s;
       } else {
         const t0 = 8.2 + (i - 1) * 0.5;
         ain = clamp01((t - t0) / 1.0);
         bloom = sst(t0 + 0.3, t0 + 2.6, t) * (f.gonca ? 0.25 : 0.92);
         sc = f.s * (0.35 + 0.65 * eob(clamp01((t - t0) / 1.6)));
-        aout = clamp01((t - DAGIL - (i % 4) * 0.12) / 2.2);
       }
-      if (ain <= 0 || aout >= 1) return;
-      const d = i === 0 ? (tip === "L" ? [0, 0.38, 0.92] : [0, 0.82, 0.57]) : yonHesapla(f.p, tip);
-      A_in = ain; A_out = aout; A_spread = 1.0;
+      if (ain <= 0) return;
+      const d = i === 0 ? [0, 0.38, 0.92] : yonHesapla(f.p, tip);
+      A_in = ain; A_spread = 1.0;
       A_cx = f.p[0]; A_cy = f.p[1]; A_cz = f.p[2];
       sid = 300000 + i * 40000;
       sap(f.p[0], f.p[1], f.p[2]);
@@ -735,56 +947,59 @@
       if (tip === "L") lilyum(bloom, sc, dens, i * 5); else lale(bloom, sc, dens, i * 5);
     });
 
-    const aoutG = clamp01((t - DAGIL) / 2.2);
-    A_out = aoutG; A_cx = 0; A_cy = 0.4; A_cz = 0;
+    A_cx = 0; A_cy = 0.4; A_cz = 0;
 
-    // ---- ambalaj, yeşillik, kurdele, etiket ----
+    // ---- ambalaj, yeşillik, kurdele, "Petek için" etiketi ----
     A_in = clamp01((t - 5.2) / 3.0); A_spread = 0.9;
-    if (A_in > 0 && aoutG < 1) { sid = 1000000; ambalaj(t); }
+    if (A_in > 0) { sid = 1000000; ambalaj(t); }
     A_in = clamp01((t - 6.0) / 2.6); A_spread = 0.9;
-    if (A_in > 0 && aoutG < 1) { sid = 2000000; yesillik(); }
+    if (A_in > 0) { sid = 2000000; yesillik(); }
     A_in = clamp01((t - 9.0) / 2.0);
-    if (A_in > 0 && aoutG < 1) { sid = 2500000; gypsophila(t); }
+    if (A_in > 0) { sid = 2500000; gypsophila(t); }
     A_in = clamp01((t - 6.8) / 1.8); A_spread = 0.85; A_cy = KY;
-    if (A_in > 0 && aoutG < 1) { sid = 3000000; kurdele(t); }
+    if (A_in > 0) { sid = 3000000; kurdele(t); }
     A_in = clamp01((t - 7.8) / 1.6); A_spread = 0.7;
-    if (A_in > 0 && aoutG < 1) { sid = 3500000; etiket(); }
+    if (A_in > 0) { sid = 3500000; etiket(); }
 
-    // ---- toz ----
-    A_in = 1; A_out = 0; A_fade = sst(0, 2, t) * (1 - sst(DAGIL + 1, DONGU, t));
+    // ---- ortam tozu ve dokunma kıvılcımları ----
+    A_in = 1; A_fade = sst(0, 2, t);
     sid = 4000000; toz(t);
     A_fade = 1;
+    sid = 4500000; kivilcimCiz(t);
 
     // ---- düşen yapraklar ----
-    yapraklar(t, 12 + 38 * sst(8, 14, t), sst(0, 1.5, t) * (1 - sst(DAGIL + 1.5, DONGU, t)));
+    yapraklar(t, 12 + 40 * sst(8, 14, t), sst(0, 1.5, t));
   }
 
   // ---------------------------------------------------------------
-  //  Kamera
+  //  Kamera (tam ekran mobil & masaüstü uyumlu, sonda sabit kalır)
   // ---------------------------------------------------------------
   const FOV = 36 * PI / 180;
   let kullaniciYaw = 0, kullaniciPitch = 0, hizYaw = 0, suruklen = false;
 
   function kamera(t, aspect) {
     const tf = Math.tan(FOV / 2);
-    // geniş plan — bütün buket (üstte ve altta yazılar için ferah boşluk)
-    const Dw = Math.max(5.85 / 2 / tf, 3.85 / 2 / tf / aspect);
-    const yaw = 0.22 * Math.sin((t - 7) * 0.33) + kullaniciYaw;
-    const pit = 0.11 + kullaniciPitch;
-    const wT = [0.02, 0.38, 0];
+    // geniş plan — bütün buket (tam ekranda üst/alt yazılar için dengeli çerçeve)
+    const Dw = Math.max(5.75 / 2 / tf, 3.65 / 2 / tf / aspect);
+    const yaw = 0.22 * Math.sin((t - 7) * 0.30) + kullaniciYaw;
+    const pit = 0.10 + kullaniciPitch;
+    const wT = [0.02, 0.34, 0];
     const wE = [wT[0] + Math.sin(yaw) * Math.cos(pit) * Dw, wT[1] + Math.sin(pit) * Dw, wT[2] + Math.cos(yaw) * Math.cos(pit) * Dw];
-    // yakın plan — kahraman çiçek
+
+    // yakın plan — kahraman lilyum (ilk 4.3 sn)
     const f = CICEKLER[0];
-    const d = heroLilyum ? [0, 0.38, 0.92] : [0, 0.82, 0.57];
-    const sc = f.s * (heroLilyum ? 1.0 : 1.15), off = (heroLilyum ? 0.14 : 0.34) * sc;
+    const d = [0, 0.38, 0.92];
+    const off = 0.14 * f.s;
     const cT = [f.p[0] + d[0] * off, f.p[1] + d[1] * off, f.p[2] + d[2] * off];
-    let cd = heroLilyum ? [0, 0.52, 0.854] : [0, 0.42, 0.907];
+    let cd = [0, 0.52, 0.854];
     const cy = 0.22 * Math.sin(t * 0.45) + kullaniciYaw * 0.6;
     cd = [Math.sin(cy) * cd[2], cd[1] + kullaniciPitch * 0.5, Math.cos(cy) * cd[2]];
     const cl = Math.hypot(cd[0], cd[1], cd[2]);
-    const Dc = (heroLilyum ? 1.88 : 1.84) * sc * Math.max(1, 0.83 / aspect) * (1 + 0.05 * Math.sin(t * 0.6));
+    const Dc = 1.82 * f.s * Math.max(1, 0.68 / aspect) * (1 + 0.05 * Math.sin(t * 0.6));
     const cE = [cT[0] + cd[0] / cl * Dc, cT[1] + cd[1] / cl * Dc, cT[2] + cd[2] / cl * Dc];
-    const m = eio(sst(4.3, 7.9, t) * (1 - sst(DAGIL + 0.2, DONGU, t)));
+
+    // Sadece bir kez yakın plandan geniş plana geçer ve orada kalır
+    const m = eio(sst(4.3, 7.9, t));
     const E = [lerp(cE[0], wE[0], m), lerp(cE[1], wE[1], m), lerp(cE[2], wE[2], m)];
     const Tg = [lerp(cT[0], wT[0], m), lerp(cT[1], wT[1], m), lerp(cT[2], wT[2], m)];
     return { E, Tg, odak: Math.hypot(E[0] - Tg[0], E[1] - Tg[1], E[2] - Tg[2]) };
@@ -797,7 +1012,7 @@
   function bak(e, c) {
     let zx = e[0] - c[0], zy = e[1] - c[1], zz = e[2] - c[2];
     let l = Math.hypot(zx, zy, zz); zx /= l; zy /= l; zz /= l;
-    let xx = zz, xy = 0, xz = -zx;                     // up=(0,1,0) × z
+    let xx = zz, xy = 0, xz = -zx;
     l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
     const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
     return [xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
@@ -888,11 +1103,11 @@ uniform float uK1; uniform float uK2; uniform float uTime; uniform vec3 uBg; uni
 void main(){
   vec3 s = texture2D(uScene, vUv).rgb;
   vec3 b = texture2D(uB1, vUv).rgb * uK1 + texture2D(uB2, vUv).rgb * uK2;
-  vec2 d = (vUv - vec2(0.5, 0.55)) * vec2(uRes.x / uRes.y, 1.0);
+  vec2 d = (vUv - vec2(0.5, 0.53)) * vec2(uRes.x / uRes.y, 1.0);
   float r = length(d);
-  vec3 bg = uBg * (1.0 - smoothstep(0.0, 0.8, r)) + uBg * 0.2;
+  vec3 bg = uBg * (1.0 - smoothstep(0.0, 0.85, r)) + uBg * 0.18;
   vec3 c = s + b + bg;
-  c *= 1.0 - 0.38 * smoothstep(0.48, 1.05, r);
+  c *= 1.0 - 0.38 * smoothstep(0.5, 1.15, r);
   float n = fract(sin(dot(gl_FragCoord.xy + uTime * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
   c += (n - 0.5) * 0.018;
   gl_FragColor = vec4(c, 1.0);
@@ -970,7 +1185,8 @@ void main(){
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const r = cv.getBoundingClientRect();
     const w = Math.max(2, Math.round(r.width * dpr)), h = Math.max(2, Math.round(r.height * dpr));
-    cerceve.style.setProperty("--fw", (cerceve.clientWidth / 100) + "px");
+    const refW = Math.min(cerceve.clientWidth, cerceve.clientHeight * 9 / 16);
+    cerceve.style.setProperty("--fw", (Math.max(320, refW) / 100) + "px");
     if (w === W && h === H && S) return;
     W = w; H = h; cv.width = w; cv.height = h;
     [S, H1, H2, Q1, Q2].forEach(hedefSil);
@@ -1006,7 +1222,7 @@ void main(){
     dortgen(prBulan, hedefFb, hedefFb.w, hedefFb.h);
   }
 
-  function ciz(t, saat) {
+  function ciz(t) {
     boyutla();
     const asp = W / H;
     const cam = kamera(t, asp);
@@ -1059,14 +1275,14 @@ void main(){
     bulanik(Q2, Q1, 2.5, 0); bulanik(Q1, Q2, 0, 2.5);
 
     // 3) birleştir
-    const guc = 0.9 + 0.4 * sst(14.5, 16.5, t) * (1 - sst(DAGIL, DONGU, t)) + 0.1 * Math.sin(saat * 1.3);
+    const guc = 0.9 + 0.38 * sst(14.5, 16.5, t) + 0.1 * Math.sin(t * 1.3) + dokunusNabiz * 0.45;
     gl.useProgram(prBirles.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, S.tex);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, H1.tex);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, Q2.tex);
     gl.uniform1i(prBirles.u.uScene, 0); gl.uniform1i(prBirles.u.uB1, 1); gl.uniform1i(prBirles.u.uB2, 2);
     gl.uniform1f(prBirles.u.uK1, 0.85 * guc); gl.uniform1f(prBirles.u.uK2, 1.2 * guc);
-    gl.uniform1f(prBirles.u.uTime, saat);
+    gl.uniform1f(prBirles.u.uTime, t);
     gl.uniform3f(prBirles.u.uBg, TH.zemin[0], TH.zemin[1], TH.zemin[2]);
     gl.uniform2f(prBirles.u.uRes, W, H);
     dortgen(prBirles, null, W, H);
@@ -1074,71 +1290,98 @@ void main(){
   }
 
   // ---------------------------------------------------------------
-  //  Daktilo yazıları
+  //  Daktilo yazıları (üst yazı geçişte, alt yazı sonda kalıcı!)
   // ---------------------------------------------------------------
   const ustYazi = document.getElementById("ustYazi");
   const altYazi = document.getElementById("altYazi");
   const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  let sonUst = "", sonAlt = "";
-  function daktilo(metin, t0, t, cps, kalp, saat) {
-    if (t < t0) return "";
+  let sonUst = "", sonAlt = "", sonUstN = 0, sonAltN = 0;
+
+  function daktilo(metin, t0, t, cps, kalp) {
+    if (t < t0) return { html: "", n: 0 };
     const toplam = Array.from(metin);
     const n = Math.floor(clamp01((t - t0) * cps / toplam.length) * toplam.length);
     const bitti = n >= toplam.length;
-    const imlecGoster = !bitti || (!kalp && t < t0 + toplam.length / cps + 0.8 && (saat * 2 % 2) < 1.2);
+    const imlecGoster = !bitti || (!kalp && t < t0 + toplam.length / cps + 0.8 && (t * 2 % 2) < 1.2);
     let html = esc(toplam.slice(0, n).join(""));
     if (bitti && kalp) html += '<span class="kalp">♥</span>';
     if (imlecGoster) html += '<span class="imlec">|</span>';
-    return html;
-  }
-  function yazilar(t, saat) {
-    const u = daktilo(ACILIS, 5.2, t, 17, false, saat);
-    if (u !== sonUst) { ustYazi.innerHTML = u; sonUst = u; }
-    ustYazi.style.opacity = (1 - sst(13.4, 14.4, t)).toFixed(3);
-    const a = daktilo(KAPANIS, 15.8, t, 13, true, saat);
-    if (a !== sonAlt) { altYazi.innerHTML = a; sonAlt = a; }
-    altYazi.style.opacity = (1 - sst(DAGIL + 0.4, DAGIL + 1.6, t)).toFixed(3);
+    return { html, n };
   }
 
-  // ---------------------------------------------------------------
-  //  Kayan kod paneli — bu dosyanın kendi kaynak kodu
-  // ---------------------------------------------------------------
-  const kodEl = document.getElementById("kod");
-  const satirlar = buket.toString().split("\n");
-  const kodHtml = satirlar.map((s, i) => {
-    const sn = '<span class="sn">' + (i + 1) + "</span>";
-    const tr = s.trim();
-    if (tr.startsWith("//")) return sn + '<span class="yo">' + esc(s) + "</span>";
-    return sn + esc(s).replace(/(&quot;|"[^"]*"|`[^`]*`)/g, '<span class="ss">$1</span>');
-  });
-  kodEl.innerHTML = kodHtml.concat(kodHtml).map(s => "<div>" + (s || " ") + "</div>").join("");
-  let satirH = 0;
-  function kodKaydir(saat) {
-    if (!satirH) satirH = kodEl.firstChild ? kodEl.firstChild.getBoundingClientRect().height : 12;
-    const top = satirlar.length * satirH;
-    const y = (saat * 3.2 * satirH) % top;
-    kodEl.style.transform = "translateY(" + (-y).toFixed(1) + "px)";
+  function yazilar(t) {
+    const u = daktilo(ACILIS, 5.2, t, 17, false);
+    if (u.n > sonUstN && u.n % 2 === 1) Ses.daktilo();
+    sonUstN = u.n;
+    if (u.html !== sonUst) { ustYazi.innerHTML = u.html; sonUst = u.html; }
+    ustYazi.style.opacity = (1 - sst(13.4, 14.4, t)).toFixed(3);
+
+    const a = daktilo(KAPANIS, 15.8, t, 13, true);
+    if (a.n > sonAltN && a.n % 2 === 1) Ses.daktilo();
+    sonAltN = a.n;
+    if (a.html !== sonAlt) { altYazi.innerHTML = a.html; sonAlt = a.html; }
+    altYazi.style.opacity = "1";
   }
-  window.addEventListener("resize", () => (satirH = 0));
+
   document.getElementById("imza").textContent = IMZA;
 
   // ---------------------------------------------------------------
-  //  Dokunma ile döndürme
+  //  Ses aç/kapa düğmesi
+  // ---------------------------------------------------------------
+  const sesDugme = document.getElementById("sesDugme");
+  function sesDugmeGuncelle() {
+    sesDugme.textContent = sesAcik ? "ses açık" : "ses kapalı";
+  }
+  sesDugmeGuncelle();
+  sesDugme.addEventListener("pointerdown", e => e.stopPropagation());
+  sesDugme.addEventListener("click", e => {
+    e.stopPropagation();
+    Ses.sesDurumu(!sesAcik);
+    if (MUZIK) muzik.muted = !sesAcik;
+    sesDugmeGuncelle();
+  });
+
+  // ---------------------------------------------------------------
+  //  Dokunma ile döndürme + tıklayınca ses ve parıltı
   // ---------------------------------------------------------------
   const sahne = document.getElementById("sahne");
-  let sx = 0, sy = 0, sonX = 0;
-  sahne.addEventListener("pointerdown", e => { suruklen = true; sx = sonX = e.clientX; sy = e.clientY; sahne.setPointerCapture(e.pointerId); });
+  let sx = 0, sy = 0, sonX = 0, toplamHareket = 0, aciBirikim = 0, sonSaat = 0;
+
+  sahne.addEventListener("pointerdown", e => {
+    if (e.target === sesDugme) return;
+    suruklen = true;
+    sx = sonX = e.clientX;
+    sy = e.clientY;
+    toplamHareket = 0;
+    sahne.setPointerCapture(e.pointerId);
+  });
+
   sahne.addEventListener("pointermove", e => {
     if (!suruklen) return;
-    const dx = e.clientX - sonX; sonX = e.clientX;
+    const dx = e.clientX - sonX;
+    const dy = e.clientY - sy;
+    sonX = e.clientX;
+    sy = e.clientY;
+    toplamHareket += Math.hypot(dx, dy);
     hizYaw = dx * 0.008;
     kullaniciYaw += hizYaw;
-    kullaniciPitch = Math.max(-0.35, Math.min(0.45, kullaniciPitch + (e.clientY - sy) * 0.003));
-    sy = e.clientY;
+    kullaniciPitch = Math.max(-0.35, Math.min(0.45, kullaniciPitch + dy * 0.003));
+    aciBirikim += Math.abs(hizYaw);
+    if (aciBirikim > 0.55) {
+      aciBirikim = 0;
+      Ses.dondurmeTini();
+    }
   });
-  const birak = () => (suruklen = false);
+
+  const birak = () => {
+    if (suruklen && toplamHareket < 12 && baslangic !== null) {
+      Ses.dokunusParilti();
+      kivilcimSac(sonSaat);
+    }
+    suruklen = false;
+  };
   sahne.addEventListener("pointerup", birak);
-  sahne.addEventListener("pointercancel", birak);
+  sahne.addEventListener("pointercancel", () => (suruklen = false));
 
   // ---------------------------------------------------------------
   //  Açılış ekranı + müzik + ana döngü
@@ -1146,7 +1389,7 @@ void main(){
   const giris = document.getElementById("giris");
   const girisYazi = document.getElementById("girisYazi");
   const girisDugme = document.getElementById("girisDugme");
-  const sabitT = Q.has("t") ? parseFloat(Q.get("t")) : null;      // test için: ?t=12
+  const sabitT = Q.has("t") ? parseFloat(Q.get("t")) : null;      // test için: ?t=18
   let baslangic = null;
   const muzik = new Audio();
   muzik.loop = true;
@@ -1157,18 +1400,29 @@ void main(){
     if (baslangic !== null) return;
     baslangic = performance.now();
     giris.classList.add("gizli");
-    if (MUZIK) { muzik.volume = 0.8; muzik.play().catch(() => {}); }
+    sesDugme.classList.add("gorunur");
+    Ses.acilisDokunus();
+    if (MUZIK) {
+      muzik.volume = 0.65;
+      muzik.muted = !sesAcik;
+      muzik.play().catch(() => {});
+    }
   }
-  if (sabitT !== null || Q.has("hemen")) { giris.classList.add("gizli"); baslangic = performance.now(); }
-  else {
+
+  if (sabitT !== null || Q.has("hemen")) {
+    giris.classList.add("gizli");
+    sesDugme.classList.add("gorunur");
+    baslangic = performance.now();
+  } else {
     const harfler = Array.from(GIRIS);
     const g0 = performance.now();
     (function girisDongu() {
       if (baslangic !== null) return;
       const e = (performance.now() - g0) / 1000;
-      const n = Math.min(harfler.length, Math.floor(Math.max(0, e - 0.6) * 16));
-      girisYazi.innerHTML = esc(harfler.slice(0, n).join("")) + ((e * 2 % 2) < 1.2 ? "|" : "&nbsp;");
-      if (n >= harfler.length) { girisDugme.style.opacity = ""; girisDugme.classList.add("hazir"); }
+      const n = Math.min(harfler.length, Math.floor(Math.max(0, e - 0.5) * 14));
+      const bitti = n >= harfler.length;
+      girisYazi.innerHTML = esc(harfler.slice(0, n).join("")) + (!bitti ? "|" : "");
+      if (bitti) { girisDugme.style.opacity = ""; girisDugme.classList.add("hazir"); }
       requestAnimationFrame(girisDongu);
     })();
     giris.addEventListener("click", basla);
@@ -1179,17 +1433,17 @@ void main(){
   function kare(now) {
     requestAnimationFrame(kare);
     if (baslangic === null) return;
-    const saat = sabitT !== null ? sabitT : (now - baslangic) / 1000;
-    const dongu = sabitT !== null ? parseInt(Q.get("dongu") || "0", 10) : Math.floor(saat / DONGU);
-    const t = saat % DONGU;
+    const t = sabitT !== null ? sabitT : (now - baslangic) / 1000;
+    sonSaat = t;
     if (!suruklen) {
       kullaniciYaw += hizYaw; hizYaw *= 0.93;
       kullaniciYaw *= 0.985; kullaniciPitch *= 0.985;
     }
-    sahneyiKur(t, dongu);
-    ciz(t, saat);
-    yazilar(t, saat);
-    kodKaydir(saat);
+    dokunusNabiz *= 0.92;
+    if (sabitT === null) sesOlaylari(t);
+    sahneyiKur(t);
+    ciz(t);
+    yazilar(t);
   }
   requestAnimationFrame(kare);
 })();
